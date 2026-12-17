@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD Monitor</h1>
+  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v2</small></h1>
   <span id="status">Nicht verbunden</span>
 </header>
 
@@ -229,7 +229,10 @@ function parseResponse(cmd, raw) {
 
 // ---------- ELM327 über BLE ----------
 let device = null, txChar = null, rxChar = null, buf = '', waiter = null, running = false, demo = false, wakeLock = null;
-const BLE_SERVICES = [0xFFF0, 0xFFE0, 0xFFE5, 0x18F0, 0xFEE0, 0xAE00, 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '49535343-fe7d-4ae5-8fa9-9fafd205e455'];
+const u16 = n => '0000' + n.toString(16).padStart(4, '0') + '-0000-1000-8000-00805f9b34fb';
+const BLE_SERVICES = [0xFFF0, 0xFFE0, 0xFFE5, 0x18F0, 0xFEE0, 0xAE00, 0xFFF1, 0xFFB0].map(u16)
+  .concat(['e7810a71-73ae-499d-8c15-faa9aef0c3f2', '49535343-fe7d-4ae5-8fa9-9fafd205e455']);
+const errText = e => (e && (e.name ? e.name + ': ' : '') + (e.message || '')) || String(e);
 
 function onNotify(ev) {
   buf += new TextDecoder().decode(ev.target.value);
@@ -264,15 +267,24 @@ async function connect() {
   if (!navigator.bluetooth) { alert('Web Bluetooth fehlt. Bitte in Bluefy öffnen.'); return; }
   setStatus('Suche Dongle …');
   try {
-    device = await navigator.bluetooth.requestDevice({ acceptAllDevices:true, optionalServices:BLE_SERVICES });
+    try {
+      device = await navigator.bluetooth.requestDevice({ acceptAllDevices:true, optionalServices:BLE_SERVICES });
+    } catch (e1) {
+      if (e1 && e1.name === 'NotFoundError') throw e1; // Auswahl abgebrochen
+      log('requestDevice (voll) fehlgeschlagen: ' + errText(e1) + ' – versuche kurze Liste');
+      device = await navigator.bluetooth.requestDevice({ acceptAllDevices:true, optionalServices:BLE_SERVICES.slice(0, 2) });
+    }
+    log('Gerät gewählt: ' + (device.name || '(ohne Name)'));
     device.addEventListener('gattserverdisconnected', () => { if (running) { setStatus('Verbindung verloren'); log('getrennt'); reconnect(); } });
     await openGatt();
     await initElm();
     startPolling();
-  } catch (e) { setStatus('Fehler: ' + e.message); log('Fehler ' + e.message); }
+  } catch (e) { setStatus('Fehler: ' + errText(e)); log('Fehler ' + errText(e) + ' | ' + JSON.stringify(e, Object.getOwnPropertyNames(e || {}))); document.querySelector('#log').closest('details').open = true; }
 }
 async function openGatt() {
+  log('GATT verbinden …');
   const server = await device.gatt.connect();
+  log('GATT verbunden');
   const { tx, rx } = await findChars(server);
   txChar = tx; rxChar = rx;
   await rxChar.startNotifications();
