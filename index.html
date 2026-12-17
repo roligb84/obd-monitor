@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OBD Monitor</title>
+<style>
+  :root { --bg:#0b0d10; --card:#161a20; --tx:#e8ecf1; --mut:#7d8896; --ok:#2ecc71; --l1:#f1c40f; --l2:#e67e22; --l3:#e74c3c; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--tx); font-family:-apple-system,system-ui,sans-serif; padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:10px 0; gap:8px; }
+  h1 { font-size:18px; margin:0; }
+  #status { font-size:13px; color:var(--mut); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+  button { background:#2a3340; color:var(--tx); border:0; border-radius:10px; padding:12px 16px; font-size:16px; }
+  button.primary { background:#1f6feb; }
+  button.danger { background:#8b2b2b; }
+  #grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .tile { background:var(--card); border-radius:14px; padding:12px; border:3px solid transparent; transition:background .3s; }
+  .tile .n { font-size:13px; color:var(--mut); }
+  .tile .v { font-size:44px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
+  .tile .u { font-size:16px; color:var(--mut); font-weight:400; }
+  .tile.na .v { color:#444; }
+  .tile.l1 { border-color:var(--l1); } .tile.l2 { border-color:var(--l2); }
+  .tile.l3 { border-color:var(--l3); background:#3a1414; animation:blink 1s infinite; }
+  @keyframes blink { 50% { background:#5a1a1a; } }
+  #banner { display:none; position:fixed; inset:0; z-index:10; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:20px; font-size:34px; font-weight:700; }
+  #banner small { font-size:18px; font-weight:400; margin-top:12px; }
+  #banner button { margin-top:24px; }
+  details { background:var(--card); border-radius:14px; padding:10px 12px; margin:10px 0; }
+  summary { font-size:16px; cursor:pointer; }
+  .th { display:grid; grid-template-columns:110px 1fr 1fr 1fr; gap:6px; align-items:center; margin:6px 0; font-size:13px; }
+  .th input[type=number], input[type=text] { width:100%; background:#0b0d10; color:var(--tx); border:1px solid #333; border-radius:8px; padding:8px; font-size:15px; }
+  label { font-size:14px; display:flex; align-items:center; gap:8px; margin:6px 0; }
+  #log { font:11px/1.4 ui-monospace,monospace; color:var(--mut); max-height:160px; overflow:auto; white-space:pre-wrap; }
+  .cust { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:8px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OBD Monitor</h1>
+  <span id="status">Nicht verbunden</span>
+</header>
+
+<div class="row">
+  <button class="primary" id="btnConnect">Verbinden</button>
+  <button id="btnDemo">Demo</button>
+  <button id="btnStop" class="danger" style="display:none">Trennen</button>
+</div>
+
+<div id="grid"></div>
+
+<details>
+  <summary>Schwellwerte &amp; Alarm</summary>
+  <p style="font-size:12px;color:var(--mut)">Drei Stufen je Sensor. Leer lassen = Stufe aus. Stufe 1 gelb, 2 orange, 3 rot.</p>
+  <div id="thresholds"></div>
+  <label><input type="checkbox" id="optSound" checked> Warnton</label>
+  <label><input type="checkbox" id="optSpeech" checked> Sprachansage</label>
+  <label><input type="checkbox" id="optBanner" checked> Vollbild-Warnung bei Stufe 3</label>
+  <button id="btnTest">Alarm testen</button>
+</details>
+
+<details>
+  <summary>Eigene Abfragen (z. B. Öltemperatur herstellerspezifisch)</summary>
+  <div id="customList"></div>
+  <div class="cust">
+    <input type="text" id="cName" placeholder="Name (z. B. Öl)">
+    <input type="text" id="cUnit" placeholder="Einheit (°C)">
+    <input type="text" id="cCmd" placeholder="Befehl hex (z. B. 221234)">
+    <input type="text" id="cHdr" placeholder="Header (optional, z. B. 7E0)">
+    <input type="text" id="cFormula" placeholder="Formel (A-40, (A*256+B)/10)" style="grid-column:span 2">
+  </div>
+  <button id="btnAddCustom">Hinzufügen</button>
+</details>
+
+<details id="tripsBox">
+  <summary>Fahrten (gespeichert)</summary>
+  <div id="tripList"></div>
+  <div id="tripDetail"></div>
+  <p style="font-size:12px;color:var(--mut)">Die Daten liegen lokal in diesem Browser. Als Sicherung regelmäßig CSV exportieren.</p>
+</details>
+
+<details>
+  <summary>Protokoll</summary>
+  <div id="log"></div>
+</details>
+
+<div id="banner"><div id="bannerText"></div><small id="bannerSub"></small><button id="btnAck">Quittieren</button></div>
+
+<script>
+'use strict';
+// ---------- Sensoren ----------
+const BASE = [
+  { id:'coolant', name:'Kühlmittel',  unit:'°C',  cmd:'0105', f:'A-40' },
+  { id:'oil',     name:'Motoröl',     unit:'°C',  cmd:'015C', f:'A-40' },
+  { id:'intake',  name:'Ansaugluft',  unit:'°C',  cmd:'010F', f:'A-40' },
+  { id:'ambient', name:'Außen',       unit:'°C',  cmd:'0146', f:'A-40' },
+  { id:'cat',     name:'Katalysator', unit:'°C',  cmd:'013C', f:'(A*256+B)/10-40' },
+  { id:'rpm',     name:'Drehzahl',    unit:'1/min', cmd:'010C', f:'(A*256+B)/4' },
+  { id:'speed',   name:'Tempo',       unit:'km/h', cmd:'010D', f:'A' },
+  { id:'volt',    name:'Spannung',    unit:'V',   cmd:'0142', f:'(A*256+B)/1000' },
+];
+const DEFAULT_TH = { coolant:[100,105,110], oil:[120,130,140] };
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
+};
+let custom = store.get('custom', []);
+let th = store.get('th', DEFAULT_TH);
+let opts = store.get('opts', { sound:true, speech:true, banner:true });
+const sensors = () => [...BASE, ...custom.map((c,i) => ({ ...c, id:'c'+i }))];
+const state = {}; // id -> {value, level, fails, na}
+
+const $ = id => document.getElementById(id);
+function log(s) { const l = $('log'); l.textContent = (new Date().toLocaleTimeString() + ' ' + s + '\n') + l.textContent.slice(0, 4000); }
+
+// ---------- UI ----------
+function renderGrid() {
+  $('grid').innerHTML = sensors().map(s =>
+    `<div class="tile na" id="t_${s.id}"><div class="n">${s.name}</div><div class="v">–<span class="u"> ${s.unit}</span></div></div>`).join('');
+}
+function renderThresholds() {
+  $('thresholds').innerHTML = sensors().map(s => {
+    const t = th[s.id] || [];
+    return `<div class="th"><span>${s.name}</span>` +
+      [0,1,2].map(i => `<input type="number" data-s="${s.id}" data-i="${i}" value="${t[i] ?? ''}" placeholder="Stufe ${i+1}">`).join('') + `</div>`;
+  }).join('');
+  document.querySelectorAll('.th input').forEach(el => el.onchange = () => {
+    const a = th[el.dataset.s] || [null,null,null];
+    a[+el.dataset.i] = el.value === '' ? null : +el.value;
+    th[el.dataset.s] = a; store.set('th', th);
+  });
+  ['Sound','Speech','Banner'].forEach(k => {
+    const el = $('opt'+k); el.checked = opts[k.toLowerCase()];
+    el.onchange = () => { opts[k.toLowerCase()] = el.checked; store.set('opts', opts); };
+  });
+}
+function renderCustom() {
+  $('customList').innerHTML = custom.map((c,i) =>
+    `<div class="th" style="grid-template-columns:1fr auto"><span>${c.name} · ${c.hdr ? c.hdr+' ' : ''}${c.cmd} · ${c.f}</span><button data-del="${i}">✕</button></div>`).join('');
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    custom.splice(+b.dataset.del, 1); store.set('custom', custom); init();
+  });
+}
+function init() { renderGrid(); renderThresholds(); renderCustom(); }
+
+$('btnAddCustom').onclick = () => {
+  const c = { name:$('cName').value.trim(), unit:$('cUnit').value.trim(), cmd:$('cCmd').value.replace(/\s/g,'').toUpperCase(),
+              hdr:$('cHdr').value.trim().toUpperCase(), f:$('cFormula').value.trim() || 'A' };
+  if (!c.name || !/^[0-9A-F]{4,}$/.test(c.cmd)) { alert('Name und gültigen Hex-Befehl angeben.'); return; }
+  try { new Function('A','B','C','D', 'return ' + c.f); } catch { alert('Formel ungültig.'); return; }
+  custom.push(c); store.set('custom', custom);
+  ['cName','cUnit','cCmd','cHdr','cFormula'].forEach(i => $(i).value = '');
+  init();
+};
+
+// ---------- Alarm ----------
+let audioCtx = null, lastAlert = {}, ackedUntil = 0;
+function beep(level) {
+  if (!opts.sound) return;
+  audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  const n = level, base = 600 + level * 200;
+  for (let i = 0; i < n; i++) {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = base; o.connect(g); g.connect(audioCtx.destination);
+    const t = audioCtx.currentTime + i * 0.3;
+    g.gain.setValueAtTime(0.4, t); g.gain.setValueAtTime(0, t + 0.2);
+    o.start(t); o.stop(t + 0.22);
+  }
+}
+function speak(txt) {
+  if (!opts.speech || !('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(txt); u.lang = 'de-DE'; speechSynthesis.speak(u);
+}
+function showBanner(txt, sub, level) {
+  if (!opts.banner || level < 3 || Date.now() < ackedUntil) return;
+  $('banner').style.display = 'flex'; $('banner').style.background = 'rgba(160,20,20,.95)';
+  $('bannerText').textContent = txt; $('bannerSub').textContent = sub;
+}
+$('btnAck').onclick = () => { $('banner').style.display = 'none'; ackedUntil = Date.now() + 60000; };
+function alarm(s, v, level) {
+  const txt = `${s.name} ${Math.round(v)} ${s.unit}`;
+  recordAlarm(s, v, level); beep(level); speak(`${s.name} ${Math.round(v)} Grad. Stufe ${level}.`);
+  showBanner(txt, `Stufe ${level}`, level);
+  log('ALARM ' + txt + ' Stufe ' + level);
+}
+$('btnTest').onclick = () => { ackedUntil = 0; alarm({ name:'Test', unit:'°C' }, 111, 3); };
+
+function evaluate(s, v) {
+  const st = state[s.id] = state[s.id] || { level:0 };
+  const t = (th[s.id] || []).map(x => x == null ? null : +x);
+  let lvl = 0;
+  t.forEach((x, i) => { if (x != null && v >= x) lvl = i + 1; });
+  // Hysterese: 2 Einheiten, damit Stufen nicht flattern
+  if (lvl < st.level) { const lo = t[st.level - 1]; if (lo != null && v > lo - 2) lvl = st.level; }
+  const now = Date.now();
+  if (lvl > st.level) { alarm(s, v, lvl); lastAlert[s.id] = now; }
+  else if (lvl === 3 && now - (lastAlert[s.id] || 0) > 10000) { alarm(s, v, lvl); lastAlert[s.id] = now; }
+  st.level = lvl; st.value = v; recordValue(s, v);
+  const tile = $('t_' + s.id);
+  if (tile) {
+    tile.className = 'tile' + (lvl ? ' l' + lvl : '');
+    const dec = s.id === 'volt' ? 1 : 0;
+    tile.querySelector('.v').innerHTML = v.toFixed(dec) + `<span class="u"> ${s.unit}</span>`;
+  }
+  if (lvl < 3 && sensors().every(x => (state[x.id]?.level || 0) < 3)) $('banner').style.display = 'none';
+}
+function markNA(s) {
+  const tile = $('t_' + s.id); if (tile) { tile.className = 'tile na'; tile.querySelector('.v').innerHTML = `n/a<span class="u"></span>`; }
+}
+
+// ---------- Berechnung ----------
+function calc(s, bytes) {
+  const [A=0, B=0, C=0, D=0] = bytes;
+  return new Function('A','B','C','D', 'return ' + s.f)(A, B, C, D);
+}
+function parseResponse(cmd, raw) {
+  const clean = raw.replace(/[\s>]/g, '').toUpperCase();
+  if (/NODATA|UNABLE|ERROR|\?|STOPPED|7F/.test(clean) && !clean.includes('41' + cmd.slice(2))) {
+    if (!clean.startsWith((parseInt(cmd.slice(0,2),16)+0x40).toString(16).toUpperCase())) return null;
+  }
+  const svc = (parseInt(cmd.slice(0, 2), 16) + 0x40).toString(16).toUpperCase().padStart(2, '0');
+  const prefix = svc + cmd.slice(2);
+  const i = clean.indexOf(prefix);
+  if (i < 0) return null;
+  const data = clean.slice(i + prefix.length).match(/.{2}/g) || [];
+  return data.map(h => parseInt(h, 16)).filter(n => !isNaN(n));
+}
+
+// ---------- ELM327 über BLE ----------
+let device = null, txChar = null, rxChar = null, buf = '', waiter = null, running = false, demo = false, wakeLock = null;
+const BLE_SERVICES = [0xFFF0, 0xFFE0, 0xFFE5, 0x18F0, 0xFEE0, 0xAE00, 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '49535343-fe7d-4ae5-8fa9-9fafd205e455'];
+
+function onNotify(ev) {
+  buf += new TextDecoder().decode(ev.target.value);
+  if (buf.includes('>') && waiter) { const w = waiter; waiter = null; const r = buf; buf = ''; w(r); }
+}
+function send(cmd, timeout = 3000) {
+  return new Promise(async (resolve, reject) => {
+    buf = '';
+    const to = setTimeout(() => { waiter = null; reject(new Error('Timeout ' + cmd)); }, timeout);
+    waiter = r => { clearTimeout(to); resolve(r); };
+    const data = new TextEncoder().encode(cmd + '\r');
+    try {
+      for (let i = 0; i < data.length; i += 20) {
+        const chunk = data.slice(i, i + 20);
+        if (txChar.properties.writeWithoutResponse) await txChar.writeValueWithoutResponse(chunk);
+        else await txChar.writeValue(chunk);
+      }
+    } catch (e) { clearTimeout(to); reject(e); }
+  });
+}
+async function findChars(server) {
+  const services = await server.getPrimaryServices();
+  for (const sv of services) {
+    const chars = await sv.getCharacteristics();
+    const tx = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+    const rx = chars.find(c => c.properties.notify || c.properties.indicate);
+    if (tx && rx) return { tx, rx };
+  }
+  throw new Error('Keine passende BLE-Charakteristik gefunden');
+}
+async function connect() {
+  if (!navigator.bluetooth) { alert('Web Bluetooth fehlt. Bitte in Bluefy öffnen.'); return; }
+  setStatus('Suche Dongle …');
+  try {
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices:true, optionalServices:BLE_SERVICES });
+    device.addEventListener('gattserverdisconnected', () => { if (running) { setStatus('Verbindung verloren'); log('getrennt'); reconnect(); } });
+    await openGatt();
+    await initElm();
+    startPolling();
+  } catch (e) { setStatus('Fehler: ' + e.message); log('Fehler ' + e.message); }
+}
+async function openGatt() {
+  const server = await device.gatt.connect();
+  const { tx, rx } = await findChars(server);
+  txChar = tx; rxChar = rx;
+  await rxChar.startNotifications();
+  rxChar.addEventListener('characteristicvaluechanged', onNotify);
+}
+async function reconnect() {
+  for (let i = 0; i < 10 && running; i++) {
+    try { await new Promise(r => setTimeout(r, 2000)); await openGatt(); await initElm(); setStatus('Verbunden (neu)'); return; }
+    catch (e) { log('Reconnect ' + (i+1) + ': ' + e.message); }
+  }
+  stop();
+}
+async function initElm() {
+  setStatus('Initialisiere …');
+  for (const c of ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP0']) {
+    const r = await send(c, 5000); log(c + ' → ' + r.replace(/\s+/g, ' ').trim());
+  }
+  const r = await send('0100', 10000); log('0100 → ' + r.replace(/\s+/g, ' ').trim());
+  setStatus('Verbunden: ' + (device.name || 'Dongle'));
+}
+
+async function startPolling() {
+  running = true; demo = false; ui(true); await keepAwake(); startTrip();
+  const fails = {};
+  while (running) {
+    for (const s of sensors()) {
+      if (!running) break;
+      if ((fails[s.id] || 0) >= 3 && Math.random() > 0.05) continue; // nicht unterstützte Werte selten erneut versuchen
+      try {
+        if (s.hdr) await send('ATSH' + s.hdr);
+        const r = await send(s.cmd);
+        if (s.hdr) await send('ATSH7DF');
+        const bytes = parseResponse(s.cmd, r);
+        if (!bytes || !bytes.length) { fails[s.id] = (fails[s.id] || 0) + 1; if (fails[s.id] === 3) markNA(s); continue; }
+        fails[s.id] = 0;
+        evaluate(s, calc(s, bytes));
+      } catch (e) { log(s.name + ': ' + e.message); await new Promise(r => setTimeout(r, 500)); }
+    }
+  }
+}
+
+// ---------- Demo ----------
+function startDemo() {
+  running = true; demo = true; ui(true); keepAwake(); setStatus('Demo-Modus'); startTrip();
+  let t = 0;
+  const iv = setInterval(() => {
+    if (!running) { clearInterval(iv); return; }
+    t += 1;
+    const cool = 70 + Math.min(45, t * 0.8);
+    const sim = { coolant:cool, oil:60 + Math.min(85, t * 0.9), intake:32 + Math.sin(t/9)*3, ambient:18, cat:380 + Math.sin(t/5)*40,
+                  rpm:1800 + Math.sin(t/3)*600, speed:70 + Math.sin(t/6)*20, volt:14.1 };
+    sensors().forEach(s => { if (sim[s.id] != null) evaluate(s, sim[s.id]); });
+  }, 1000);
+}
+
+// ---------- Fahrten-Historie (IndexedDB) ----------
+let db = null, trip = null, sampleTimer = null, saveTimer = null;
+function openDb() {
+  return new Promise((res, rej) => {
+    const rq = indexedDB.open('obd-monitor', 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore('trips', { keyPath:'id' });
+    rq.onsuccess = () => { db = rq.result; res(); };
+    rq.onerror = () => rej(rq.error);
+  });
+}
+const tx = mode => db.transaction('trips', mode).objectStore('trips');
+const dbAll = () => new Promise(r => { const q = tx('readonly').getAll(); q.onsuccess = () => r(q.result); });
+const dbPut = t => new Promise(r => { const q = tx('readwrite').put(t); q.onsuccess = () => r(); });
+const dbDel = id => new Promise(r => { const q = tx('readwrite').delete(id); q.onsuccess = () => r(); });
+
+function startTrip() {
+  trip = { id:Date.now(), start:Date.now(), end:Date.now(), demo, names:{}, units:{}, min:{}, max:{}, sum:{}, n:{}, alarms:[], samples:[] };
+  sensors().forEach(s => { trip.names[s.id] = s.name; trip.units[s.id] = s.unit; });
+  sampleTimer = setInterval(() => {
+    const snap = {}; let any = false;
+    sensors().forEach(s => { const v = state[s.id]?.value; if (v != null) { snap[s.id] = +v.toFixed(1); any = true; } });
+    if (any) trip.samples.push([Math.round((Date.now() - trip.start) / 1000), snap]);
+  }, 2000);
+  saveTimer = setInterval(saveTrip, 10000);
+}
+function recordValue(s, v) {
+  if (!trip) return;
+  const k = s.id;
+  trip.min[k] = trip.min[k] == null ? v : Math.min(trip.min[k], v);
+  trip.max[k] = trip.max[k] == null ? v : Math.max(trip.max[k], v);
+  trip.sum[k] = (trip.sum[k] || 0) + v; trip.n[k] = (trip.n[k] || 0) + 1;
+}
+function recordAlarm(s, v, level) {
+  if (trip) trip.alarms.push({ t:Math.round((Date.now() - trip.start) / 1000), id:s.id, name:s.name, v:Math.round(v), level });
+}
+async function saveTrip() { if (trip && trip.samples.length) { trip.end = Date.now(); await dbPut(trip); } }
+async function endTrip() {
+  clearInterval(sampleTimer); clearInterval(saveTimer);
+  if (trip) { await saveTrip(); trip = null; renderTrips(); }
+}
+window.addEventListener('pagehide', saveTrip);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveTrip(); });
+
+const fmtDur = s => Math.floor(s / 60) + ' min';
+async function renderTrips() {
+  const all = (await dbAll()).sort((a, b) => b.id - a.id);
+  $('tripList').innerHTML = all.length ? all.map(t => {
+    const d = new Date(t.start).toLocaleString('de-DE', { dateStyle:'short', timeStyle:'short' });
+    const cm = t.max.coolant != null ? ` · Wasser max ${Math.round(t.max.coolant)}°` : '';
+    const om = t.max.oil != null ? ` · Öl max ${Math.round(t.max.oil)}°` : '';
+    return `<div class="th" style="grid-template-columns:1fr auto auto"><span data-open="${t.id}" style="cursor:pointer">${t.demo ? '🧪 ' : ''}${d} · ${fmtDur((t.end - t.start)/1000)}${cm}${om}${t.alarms.length ? ' · ⚠ ' + t.alarms.length : ''}</span>
+      <button data-csv="${t.id}">CSV</button><button data-rm="${t.id}">✕</button></div>`;
+  }).join('') : '<p style="color:var(--mut);font-size:13px">Noch keine Fahrten.</p>';
+  document.querySelectorAll('[data-open]').forEach(e => e.onclick = () => showTrip(all.find(t => t.id == e.dataset.open)));
+  document.querySelectorAll('[data-csv]').forEach(e => e.onclick = () => exportCsv(all.find(t => t.id == e.dataset.csv)));
+  document.querySelectorAll('[data-rm]').forEach(e => e.onclick = async () => { if (confirm('Fahrt löschen?')) { await dbDel(+e.dataset.rm); $('tripDetail').innerHTML = ''; renderTrips(); } });
+}
+function showTrip(t) {
+  const ids = Object.keys(t.n);
+  const rows = ids.map(k => `<tr><td>${t.names[k]}</td><td>${t.min[k].toFixed(0)}</td><td>${(t.sum[k]/t.n[k]).toFixed(0)}</td><td>${t.max[k].toFixed(0)}</td><td>${t.units[k]}</td></tr>`).join('');
+  const al = t.alarms.map(a => `${Math.floor(a.t/60)}:${String(a.t%60).padStart(2,'0')} ${a.name} ${a.v} (Stufe ${a.level})`).join('<br>') || 'keine';
+  const first = ids.includes('coolant') ? 'coolant' : ids[0];
+  $('tripDetail').innerHTML = `<table style="width:100%;font-size:13px;margin:8px 0"><tr style="color:var(--mut)"><td></td><td>min</td><td>Ø</td><td>max</td><td></td></tr>${rows}</table>
+    <select id="chartSel" style="background:#0b0d10;color:var(--tx);padding:8px;border-radius:8px">${ids.map(k => `<option value="${k}" ${k===first?'selected':''}>${t.names[k]}</option>`).join('')}</select>
+    <div id="chart"></div><div style="font-size:12px;color:var(--mut)">Warnungen:<br>${al}</div>`;
+  const draw = () => drawChart(t, $('chartSel').value);
+  $('chartSel').onchange = draw; draw();
+}
+function drawChart(t, k) {
+  const pts = t.samples.filter(s => s[1][k] != null).map(s => [s[0], s[1][k]]);
+  if (pts.length < 2) { $('chart').innerHTML = ''; return; }
+  const W = 320, H = 140, maxT = pts[pts.length-1][0] || 1;
+  const vs = pts.map(p => p[1]), lo = Math.min(...vs), hi = Math.max(...vs), r = (hi - lo) || 1;
+  const path = pts.map(p => `${(p[0]/maxT*W).toFixed(1)},${(H - 10 - (p[1]-lo)/r*(H-20)).toFixed(1)}`).join(' ');
+  $('chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;background:#0b0d10;border-radius:8px;margin:8px 0">
+    <polyline points="${path}" fill="none" stroke="#4aa3ff" stroke-width="2"/>
+    <text x="4" y="12" fill="#7d8896" font-size="10">${hi.toFixed(0)}</text><text x="4" y="${H-2}" fill="#7d8896" font-size="10">${lo.toFixed(0)}</text></svg>`;
+}
+function exportCsv(t) {
+  const ids = Object.keys(t.n);
+  const lines = ['sekunde;' + ids.map(k => t.names[k]).join(';')];
+  t.samples.forEach(s => lines.push(s[0] + ';' + ids.map(k => s[1][k] ?? '').join(';')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type:'text/csv' }));
+  a.download = 'fahrt_' + new Date(t.start).toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.csv';
+  a.click();
+}
+if (navigator.storage?.persist) navigator.storage.persist();
+openDb().then(renderTrips).catch(e => log('DB: ' + e));
+
+// ---------- Steuerung ----------
+function setStatus(s) { $('status').textContent = s; }
+function ui(on) { $('btnConnect').style.display = on ? 'none' : ''; $('btnDemo').style.display = on ? 'none' : ''; $('btnStop').style.display = on ? '' : 'none'; }
+function stop() {
+  running = false; ui(false); setStatus('Nicht verbunden'); endTrip();
+  try { device && device.gatt.connected && device.gatt.disconnect(); } catch {}
+  if (wakeLock) { wakeLock.release().catch(()=>{}); wakeLock = null; }
+}
+async function keepAwake() { try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { log('Wake-Lock: ' + e.message); } }
+document.addEventListener('visibilitychange', () => { if (running && document.visibilityState === 'visible') keepAwake(); });
+$('btnConnect').onclick = connect;
+$('btnDemo').onclick = () => { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); startDemo(); };
+$('btnStop').onclick = stop;
+init();
+</script>
+</body>
+</html>
