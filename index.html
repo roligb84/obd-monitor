@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v3</small></h1>
+  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v4</small></h1>
   <span id="status">Nicht verbunden</span>
 </header>
 
@@ -82,7 +82,7 @@
 
 <details>
   <summary>Protokoll</summary>
-  <div id="log"></div>
+  <button id="btnCopyLog">Protokoll kopieren</button><div id="log"></div>
 </details>
 
 <div id="banner"><div id="bannerText"></div><small id="bannerSub"></small><button id="btnAck">Quittieren</button></div>
@@ -401,9 +401,10 @@ async function renderTrips() {
     const cm = t.max.coolant != null ? ` · Wasser max ${Math.round(t.max.coolant)}°` : '';
     const om = t.max.oil != null ? ` · Öl max ${Math.round(t.max.oil)}°` : '';
     return `<div class="th" style="grid-template-columns:1fr auto auto"><span data-open="${t.id}" style="cursor:pointer">${t.demo ? '🧪 ' : ''}${d} · ${fmtDur((t.end - t.start)/1000)}${cm}${om}${t.alarms.length ? ' · ⚠ ' + t.alarms.length : ''}</span>
-      <button data-csv="${t.id}">CSV</button><button data-rm="${t.id}">✕</button></div>`;
+      <button data-txt="${t.id}">Text</button><button data-csv="${t.id}">CSV</button><button data-rm="${t.id}">✕</button></div>`;
   }).join('') : '<p style="color:var(--mut);font-size:13px">Noch keine Fahrten.</p>';
   document.querySelectorAll('[data-open]').forEach(e => e.onclick = () => showTrip(all.find(t => t.id == e.dataset.open)));
+  document.querySelectorAll('[data-txt]').forEach(e => e.onclick = () => showText(all.find(t => t.id == e.dataset.txt)));
   document.querySelectorAll('[data-csv]').forEach(e => e.onclick = () => exportCsv(all.find(t => t.id == e.dataset.csv)));
   document.querySelectorAll('[data-rm]').forEach(e => e.onclick = async () => { if (confirm('Fahrt löschen?')) { await dbDel(+e.dataset.rm); $('tripDetail').innerHTML = ''; renderTrips(); } });
 }
@@ -428,14 +429,30 @@ function drawChart(t, k) {
     <polyline points="${path}" fill="none" stroke="#4aa3ff" stroke-width="2"/>
     <text x="4" y="12" fill="#7d8896" font-size="10">${hi.toFixed(0)}</text><text x="4" y="${H-2}" fill="#7d8896" font-size="10">${lo.toFixed(0)}</text></svg>`;
 }
-function exportCsv(t) {
+function csvOf(t, step) {
   const ids = Object.keys(t.n);
   const lines = ['sekunde;' + ids.map(k => t.names[k]).join(';')];
-  t.samples.forEach(s => lines.push(s[0] + ';' + ids.map(k => s[1][k] ?? '').join(';')));
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type:'text/csv' }));
-  a.download = 'fahrt_' + new Date(t.start).toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.csv';
-  a.click();
+  let last = -1e9;
+  t.samples.forEach(s => { if (s[0] - last >= step) { last = s[0]; lines.push(s[0] + ';' + ids.map(k => s[1][k] != null ? Math.round(s[1][k]*10)/10 : '').join(';')); } });
+  return lines.join('\n');
+}
+async function copyText(txt) {
+  try { await navigator.clipboard.writeText(txt); return true; } catch { return false; }
+}
+async function exportCsv(t) {
+  const name = 'fahrt_' + new Date(t.start).toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.csv';
+  const file = new File([csvOf(t, 0)], name, { type:'text/csv' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files:[file] })) { await navigator.share({ files:[file] }); return; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  showText(t);
+}
+async function showText(t) {
+  const txt = 'Fahrt ' + new Date(t.start).toLocaleString('de-DE') + ' (' + fmtDur((t.end - t.start)/1000) + ')\n' + csvOf(t, 10) +
+    '\nWarnungen: ' + (t.alarms.map(a => a.name + ' ' + a.v + ' Stufe ' + a.level + ' @' + a.t + 's').join(', ') || 'keine');
+  $('tripDetail').innerHTML = `<textarea id="txtOut" style="width:100%;height:180px;background:#0b0d10;color:var(--tx);border:1px solid #333;border-radius:8px;font:11px monospace"></textarea><button id="btnCopyTxt">Kopieren</button>`;
+  $('txtOut').value = txt;
+  $('btnCopyTxt').onclick = async () => { const ok = await copyText(txt); if (!ok) { $('txtOut').select(); } $('btnCopyTxt').textContent = ok ? 'Kopiert ✓' : 'Markiert – bitte manuell kopieren'; };
 }
 if (navigator.storage?.persist) navigator.storage.persist();
 openDb().then(renderTrips).catch(e => log('DB: ' + e));
@@ -453,6 +470,7 @@ document.addEventListener('visibilitychange', () => { if (running && document.vi
 $('btnConnect').onclick = connect;
 $('btnDemo').onclick = () => { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); startDemo(); };
 $('btnStop').onclick = stop;
+$('btnCopyLog').onclick = async () => { const ok = await copyText($('log').textContent); $('btnCopyLog').textContent = ok ? 'Kopiert ✓' : 'Kopieren nicht möglich – Text markieren'; };
 init();
 </script>
 </body>
