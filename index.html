@@ -32,13 +32,13 @@
   .th { display:grid; grid-template-columns:110px 1fr 1fr 1fr; gap:6px; align-items:center; margin:6px 0; font-size:13px; }
   .th input[type=number], input[type=text] { width:100%; background:#0b0d10; color:var(--tx); border:1px solid #333; border-radius:8px; padding:8px; font-size:15px; }
   label { font-size:14px; display:flex; align-items:center; gap:8px; margin:6px 0; }
-  #log { font:11px/1.4 ui-monospace,monospace; color:var(--mut); max-height:160px; overflow:auto; white-space:pre-wrap; }
+  
   .cust { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:8px 0; }
 </style>
 </head>
 <body>
 <header>
-  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v4</small></h1>
+  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v5</small></h1>
   <span id="status">Nicht verbunden</span>
 </header>
 
@@ -82,7 +82,8 @@
 
 <details>
   <summary>Protokoll</summary>
-  <button id="btnCopyLog">Protokoll kopieren</button><div id="log"></div>
+  <div class="row"><button id="btnCopyLog">Kopieren</button><button id="btnShareLog">Teilen</button><button id="btnClearLog">Leeren</button></div>
+  <textarea id="log" readonly style="width:100%;height:220px;background:#0b0d10;color:var(--tx);border:1px solid #333;border-radius:8px;font:11px monospace"></textarea>
 </details>
 
 <div id="banner"><div id="bannerText"></div><small id="bannerSub"></small><button id="btnAck">Quittieren</button></div>
@@ -112,7 +113,12 @@ const sensors = () => [...BASE, ...custom.map((c,i) => ({ ...c, id:'c'+i }))];
 const state = {}; // id -> {value, level, fails, na}
 
 const $ = id => document.getElementById(id);
-function log(s) { const l = $('log'); l.textContent = (new Date().toLocaleTimeString() + ' ' + s + '\n') + l.textContent.slice(0, 4000); }
+function log(s) {
+  const l = $('log');
+  l.value = (l.value + new Date().toLocaleTimeString() + ' ' + s + '\n').slice(-12000);
+  l.scrollTop = l.scrollHeight;
+  try { localStorage.setItem('log', l.value); } catch {}
+}
 
 // ---------- UI ----------
 function renderGrid() {
@@ -437,7 +443,16 @@ function csvOf(t, step) {
   return lines.join('\n');
 }
 async function copyText(txt) {
-  try { await navigator.clipboard.writeText(txt); return true; } catch { return false; }
+  try { await navigator.clipboard.writeText(txt); return true; } catch {}
+  try {
+    const ta = document.createElement('textarea'); ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, txt.length);
+    const ok = document.execCommand('copy'); ta.remove(); return ok;
+  } catch { return false; }
+}
+async function shareText(txt, title) {
+  try { if (navigator.share) { await navigator.share({ title, text: txt }); return true; } } catch (e) { if (e.name === 'AbortError') return true; }
+  return false;
 }
 async function exportCsv(t) {
   const name = 'fahrt_' + new Date(t.start).toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.csv';
@@ -450,9 +465,10 @@ async function exportCsv(t) {
 async function showText(t) {
   const txt = 'Fahrt ' + new Date(t.start).toLocaleString('de-DE') + ' (' + fmtDur((t.end - t.start)/1000) + ')\n' + csvOf(t, 10) +
     '\nWarnungen: ' + (t.alarms.map(a => a.name + ' ' + a.v + ' Stufe ' + a.level + ' @' + a.t + 's').join(', ') || 'keine');
-  $('tripDetail').innerHTML = `<textarea id="txtOut" style="width:100%;height:180px;background:#0b0d10;color:var(--tx);border:1px solid #333;border-radius:8px;font:11px monospace"></textarea><button id="btnCopyTxt">Kopieren</button>`;
+  $('tripDetail').innerHTML = `<textarea id="txtOut" style="width:100%;height:180px;background:#0b0d10;color:var(--tx);border:1px solid #333;border-radius:8px;font:11px monospace"></textarea><button id="btnCopyTxt">Kopieren</button> <button id="btnShareTxt">Teilen</button>`;
   $('txtOut').value = txt;
-  $('btnCopyTxt').onclick = async () => { const ok = await copyText(txt); if (!ok) { $('txtOut').select(); } $('btnCopyTxt').textContent = ok ? 'Kopiert ✓' : 'Markiert – bitte manuell kopieren'; };
+  $('btnCopyTxt').onclick = async () => { const ok = await copyText(txt); if (!ok) { $('txtOut').select(); } $('btnCopyTxt').textContent = ok ? 'Kopiert' : 'Nicht möglich – Text markieren'; };
+  $('btnShareTxt').onclick = async () => { if (!(await shareText(txt, 'OBD Fahrt'))) alert('Teilen nicht verfügbar.'); };
 }
 if (navigator.storage?.persist) navigator.storage.persist();
 openDb().then(renderTrips).catch(e => log('DB: ' + e));
@@ -470,7 +486,10 @@ document.addEventListener('visibilitychange', () => { if (running && document.vi
 $('btnConnect').onclick = connect;
 $('btnDemo').onclick = () => { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); startDemo(); };
 $('btnStop').onclick = stop;
-$('btnCopyLog').onclick = async () => { const ok = await copyText($('log').textContent); $('btnCopyLog').textContent = ok ? 'Kopiert ✓' : 'Kopieren nicht möglich – Text markieren'; };
+$('btnCopyLog').onclick = async () => { const ok = await copyText($('log').value); $('btnCopyLog').textContent = ok ? 'Kopiert' : 'Nicht möglich – Text im Feld markieren'; if (!ok) { $('log').removeAttribute('readonly'); $('log').select(); } };
+$('btnShareLog').onclick = async () => { if (!(await shareText($('log').value, 'OBD Protokoll'))) alert('Teilen nicht verfügbar. Text im Feld lange drücken, Alles auswählen, Kopieren.'); };
+$('btnClearLog').onclick = () => { $('log').value = ''; localStorage.removeItem('log'); };
+try { $('log').value = localStorage.getItem('log') || ''; } catch {}
 init();
 </script>
 </body>
