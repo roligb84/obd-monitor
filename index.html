@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v2</small></h1>
+  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v3</small></h1>
   <span id="status">Nicht verbunden</span>
 </header>
 
@@ -242,7 +242,7 @@ function send(cmd, timeout = 3000) {
   return new Promise(async (resolve, reject) => {
     buf = '';
     const to = setTimeout(() => { waiter = null; reject(new Error('Timeout ' + cmd)); }, timeout);
-    waiter = r => { clearTimeout(to); resolve(r); };
+    waiter = r => { clearTimeout(to); setTimeout(() => resolve(r), 15); };
     const data = new TextEncoder().encode(cmd + '\r');
     try {
       for (let i = 0; i < data.length; i += 20) {
@@ -299,7 +299,7 @@ async function reconnect() {
 }
 async function initElm() {
   setStatus('Initialisiere …');
-  for (const c of ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP0']) {
+  for (const c of ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATST80', 'ATSP0']) {
     const r = await send(c, 5000); log(c + ' → ' + r.replace(/\s+/g, ' ').trim());
   }
   const r = await send('0100', 10000); log('0100 → ' + r.replace(/\s+/g, ' ').trim());
@@ -308,20 +308,30 @@ async function initElm() {
 
 async function startPolling() {
   running = true; demo = false; ui(true); await keepAwake(); startTrip();
-  const fails = {};
+  const fails = {}, lastTry = {}, shown = {};
+  let round = 0;
   while (running) {
+    round++;
     for (const s of sensors()) {
       if (!running) break;
-      if ((fails[s.id] || 0) >= 3 && Math.random() > 0.05) continue; // nicht unterstützte Werte selten erneut versuchen
+      // nicht unterstützte Werte nur alle 30 s erneut versuchen
+      if ((fails[s.id] || 0) >= 3 && Date.now() - (lastTry[s.id] || 0) < 30000) continue;
+      lastTry[s.id] = Date.now();
       try {
         if (s.hdr) await send('ATSH' + s.hdr);
         const r = await send(s.cmd);
         if (s.hdr) await send('ATSH7DF');
         const bytes = parseResponse(s.cmd, r);
-        if (!bytes || !bytes.length) { fails[s.id] = (fails[s.id] || 0) + 1; if (fails[s.id] === 3) markNA(s); continue; }
-        fails[s.id] = 0;
+        if (round <= 3) log(s.cmd + ' → ' + r.replace(/[\r\n]+/g, ' | ').trim() + (bytes ? '  ✓' : '  ✗'));
+        if (!bytes || !bytes.length) {
+          fails[s.id] = (fails[s.id] || 0) + 1;
+          if (fails[s.id] === 3 && !shown[s.id]) markNA(s);
+          continue;
+        }
+        fails[s.id] = 0; shown[s.id] = true;
         evaluate(s, calc(s, bytes));
-      } catch (e) { log(s.name + ': ' + e.message); await new Promise(r => setTimeout(r, 500)); }
+      } catch (e) { log(s.name + ': ' + errText(e)); await new Promise(r => setTimeout(r, 300)); }
+      await new Promise(r => setTimeout(r, 40)); // Pause zwischen Abfragen
     }
   }
 }
