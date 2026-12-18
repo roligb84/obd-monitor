@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v5</small></h1>
+  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v6</small></h1>
   <span id="status">Nicht verbunden</span>
 </header>
 
@@ -71,6 +71,15 @@
     <input type="text" id="cFormula" placeholder="Formel (A-40, (A*256+B)/10)" style="grid-column:span 2">
   </div>
   <button id="btnAddCustom">Hinzufügen</button>
+</details>
+
+<details id="diagBox">
+  <summary>Diagnose (alles prüfen, nur lesend)</summary>
+  <p style="font-size:12px;color:var(--mut)">Verbinden, Zündung an, Motor laufen lassen. Die Live-Anzeige pausiert währenddessen. Es werden keine Werte geschrieben und keine Fehler gelöscht.</p>
+  <div class="row"><button id="btnDiag" class="primary">Diagnose starten</button><button id="btnScan">Steuergeräte-Scan</button><button id="btnDiagStop" class="danger">Abbrechen</button></div>
+  <div id="diagStatus" style="font-size:13px;color:var(--mut);margin-bottom:6px"></div>
+  <div class="row"><button id="btnDiagShare">Teilen</button><button id="btnDiagCopy">Kopieren</button></div>
+  <textarea id="diagOut" readonly style="width:100%;height:260px;background:#0b0d10;color:var(--tx);border:1px solid #333;border-radius:8px;font:11px monospace"></textarea>
 </details>
 
 <details id="tripsBox">
@@ -305,7 +314,7 @@ async function reconnect() {
 }
 async function initElm() {
   setStatus('Initialisiere …');
-  for (const c of ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATST80', 'ATSP0']) {
+  for (const c of ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATST40', 'ATSP0']) {
     const r = await send(c, 5000); log(c + ' → ' + r.replace(/\s+/g, ' ').trim());
   }
   const r = await send('0100', 10000); log('0100 → ' + r.replace(/\s+/g, ' ').trim());
@@ -320,8 +329,10 @@ async function startPolling() {
     round++;
     for (const s of sensors()) {
       if (!running) break;
-      // nicht unterstützte Werte nur alle 30 s erneut versuchen
-      if ((fails[s.id] || 0) >= 3 && Date.now() - (lastTry[s.id] || 0) < 30000) continue;
+      while (paused && running) { pollIdle = true; await sleep(100); }
+      pollIdle = false;
+      // nicht unterstützte Werte nur alle 5 min erneut versuchen
+      if ((fails[s.id] || 0) >= 3 && Date.now() - (lastTry[s.id] || 0) < 300000) continue;
       lastTry[s.id] = Date.now();
       try {
         if (s.hdr) await send('ATSH' + s.hdr);
@@ -472,6 +483,230 @@ async function showText(t) {
 }
 if (navigator.storage?.persist) navigator.storage.persist();
 openDb().then(renderTrips).catch(e => log('DB: ' + e));
+
+// ---------- Diagnose ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let paused = false, pollIdle = false, diagBusy = false, diagStop = false, diagText = '';
+const NRC = { '10':'allgemein abgelehnt', '11':'Dienst nicht unterstützt', '12':'Unterfunktion nicht unterstützt', '13':'falsche Länge',
+  '22':'Bedingungen nicht erfüllt', '31':'Adresse außerhalb des Bereichs', '33':'Sicherheitszugriff verweigert', '35':'falscher Schlüssel',
+  '78':'Antwort verzögert', '7E':'in dieser Sitzung nicht unterstützt', '7F':'Dienst in dieser Sitzung nicht unterstützt' };
+const PIDS = {
+  '01':['Monitor-Status (MIL, Fehleranzahl)','',null], '03':['Kraftstoffsystem-Status','',null], '04':['Motorlast','%','A*100/255'],
+  '05':['Kühlmittel','°C','A-40'], '06':['Gemischkorrektur kurz B1','%','A*100/128-100'], '07':['Gemischkorrektur lang B1','%','A*100/128-100'],
+  '0A':['Kraftstoffdruck','kPa','A*3'], '0B':['Saugrohr-/Ladedruck absolut','kPa','A'], '0C':['Drehzahl','1/min','(A*256+B)/4'],
+  '0D':['Tempo','km/h','A'], '0E':['Zündwinkel','°','A/2-64'], '0F':['Ansaugluft','°C','A-40'], '10':['Luftmasse (MAF)','g/s','(A*256+B)/100'],
+  '11':['Drosselklappe','%','A*100/255'], '13':['O2-Sensoren vorhanden','',null], '1C':['OBD-Norm','',null], '1F':['Laufzeit seit Start','s','A*256+B'],
+  '21':['Strecke mit MIL an','km','A*256+B'], '22':['Raildruck rel. Saugrohr','kPa','(A*256+B)*0.079'], '23':['Raildruck','kPa','(A*256+B)*10'],
+  '2C':['AGR Soll','%','A*100/255'], '2D':['AGR Fehler','%','A*100/128-100'], '2F':['Tankinhalt','%','A*100/255'],
+  '30':['Warmlaufphasen seit Fehlerlöschung','','A'], '31':['Strecke seit Fehlerlöschung','km','A*256+B'], '33':['Luftdruck','kPa','A'],
+  '3C':['Kat-Temperatur B1S1','°C','(A*256+B)/10-40'], '3D':['Kat-Temperatur B2S1','°C','(A*256+B)/10-40'],
+  '3E':['Kat-Temperatur B1S2','°C','(A*256+B)/10-40'], '3F':['Kat-Temperatur B2S2','°C','(A*256+B)/10-40'],
+  '41':['Monitor-Status diese Fahrt','',null], '42':['Steuergerätespannung','V','(A*256+B)/1000'], '43':['Absolute Last','%','(A*256+B)*100/255'],
+  '45':['Relative Drosselklappe','%','A*100/255'], '46':['Außentemperatur','°C','A-40'], '49':['Fahrpedal D','%','A*100/255'],
+  '4A':['Fahrpedal E','%','A*100/255'], '4C':['Drosselklappe Soll','%','A*100/255'], '4D':['Zeit mit MIL an','min','A*256+B'],
+  '4E':['Zeit seit Fehlerlöschung','min','A*256+B'], '51':['Kraftstoffart','',null], '5A':['Relatives Fahrpedal','%','A*100/255'],
+  '5C':['Öltemperatur','°C','A-40'], '5D':['Einspritzbeginn','°','(A*256+B)/128-210'], '5E':['Kraftstoffverbrauch','L/h','(A*256+B)/20'],
+  '61':['Fahrer-Solldrehmoment','%','A-125'], '62':['Ist-Drehmoment','%','A-125'], '63':['Referenzdrehmoment','Nm','A*256+B'],
+  '67':['Kühlmitteltemperaturen (Sensoren)','',null], '68':['Ansauglufttemperaturen (Sensoren)','',null], '6B':['AGR-Temperatur','',null],
+  '6F':['Turbo-Eintrittsdruck','',null], '70':['Ladedruck-Regelung','',null], '71':['VTG-Regelung','',null], '72':['Wastegate','',null],
+  '73':['Abgasdruck','',null], '74':['Turbodrehzahl','',null], '75':['Turbo-Temperatur A','',null], '76':['Turbo-Temperatur B','',null],
+  '77':['Ladeluftkühler-Temperatur','',null], '78':['Abgastemperatur B1','',null], '79':['Abgastemperatur B2','',null],
+  '7A':['Partikelfilter B1 (Differenzdruck u. a.)','',null], '7B':['Partikelfilter B2','',null], '7C':['Partikelfilter-Temperatur','',null],
+  '7D':['NOx-NTE-Status','',null], '7E':['PM-NTE-Status','',null], '7F':['Motorlaufzeit','',null], '83':['NOx-Sensor','',null],
+  '84':['Krümmer-Oberflächentemperatur','°C','A-40'], '85':['NOx-Reagenz / AdBlue','',null], '86':['Partikelsensor','',null],
+  '87':['Saugrohrdruck','',null], '8B':['Abgasnachbehandlung','',null]
+};
+const EXTRA = ['5C','3C','3D','3E','3F','23','10','0B','11','5D','5E','61','62','63','67','68','6B','6F','70','71','72','73','74','75','76','77','78','79','7A','7C','7F','83','84','85','86','87','8B'];
+const UDS_DIDS = [['F190','Fahrgestellnummer'],['F187','Teilenummer'],['F189','Software-Version'],['F18C','Seriennummer'],['F191','Hardware-Nr.'],
+  ['F405','OBD-Spiegel Kühlmittel (Test)'],['F45C','OBD-Spiegel Öltemperatur'],['F40C','OBD-Spiegel Drehzahl']];
+
+const hx = n => n.toString(16).toUpperCase().padStart(2, '0');
+function dRep(line) { diagText += line + '\n'; const o = $('diagOut'); o.value = diagText; o.scrollTop = o.scrollHeight; try { localStorage.setItem('diag', diagText); } catch {} }
+const dStat = t => { $('diagStatus').textContent = t; };
+async function q(cmd, t = 4000) { try { return await send(cmd, t); } catch (e) { return 'TIMEOUT'; } }
+function cleanLines(raw) { return raw.replace(/>/g, '').split(/[\r\n]+/).map(l => l.replace(/\s/g, '').toUpperCase()).filter(l => l && !/^(SEARCHING|BUSINIT|STOPPED)/.test(l)); }
+function flat(raw) { return cleanLines(raw).filter(l => !/^[0-9A-F]{3}$/.test(l)).map(l => l.replace(/^[0-9A-F]:/, '')).join(''); }
+const toBytes = h => (h.match(/.{2}/g) || []).map(x => parseInt(x, 16));
+function asciiOf(bytes) { return bytes.filter(b => b >= 32 && b < 127).map(b => String.fromCharCode(b)).join('').trim(); }
+function pidLine(pid, bytes) {
+  const d = PIDS[pid], raw = bytes.map(hx).join(' ');
+  if (d && d[2]) { try { const v = calc({ f:d[2] }, bytes); return `${pid} ${d[0]} = ${Number.isInteger(v) ? v : v.toFixed(1)} ${d[1]}  [${raw}]`; } catch {} }
+  return `${pid} ${d ? d[0] : '(unbekannt)'}  [${raw}]`;
+}
+function udsSummary(raw) {
+  const out = [];
+  for (const l of cleanLines(raw)) {
+    if (!/^[0-9A-F]{5,}$/.test(l)) continue;
+    const id = l.slice(0, 3), p = l.slice(3);
+    let data;
+    if (p[0] === '0') data = p.slice(2, 2 + parseInt(p[1], 16) * 2);
+    else if (p[0] === '1') data = p.slice(4);
+    else data = p.slice(2);
+    if (data.startsWith('7F')) { const n = data.slice(4, 6); out.push(`${id} NEGATIV ${n} (${NRC[n] || '?'})`); }
+    else if (data.startsWith('62')) { const rest = data.slice(6), a = asciiOf(toBytes(rest)); out.push(`${id} POSITIV ${rest}${a.length >= 4 ? '  "' + a + '"' : ''}`); }
+    else if (data.startsWith('7E')) out.push(`${id} Tester-Present OK`);
+    else if (data) out.push(`${id} ${data}`);
+  }
+  return out.length ? out.join(' ; ') : 'keine Antwort';
+}
+async function fast(st) { await q('ATAT0', 2000); await q('ATST' + st, 2000); }
+
+async function diagBegin() {
+  if (!running || demo || !txChar) { alert('Bitte zuerst mit dem Dongle verbinden (nicht im Demo-Modus).'); return false; }
+  if (diagBusy) return false;
+  diagBusy = true; diagStop = false; paused = true;
+  for (let i = 0; i < 150 && !pollIdle; i++) await sleep(100);
+  $('btnDiag').disabled = $('btnScan').disabled = true;
+  return true;
+}
+async function diagEnd() {
+  for (const c of ['ATH0', 'ATS0', 'ATSH7DF', 'ATAT1', 'ATST40']) await q(c, 2000);
+  paused = false; diagBusy = false; $('btnDiag').disabled = $('btnScan').disabled = false;
+  dStat(diagStop ? 'Abgebrochen' : 'Fertig – Bericht mit "Teilen" senden');
+}
+
+async function runDiag() {
+  if (!(await diagBegin())) return;
+  diagText = ''; const res = { pids:0, oil:false, udsPos:false, udsNeg:false };
+  try {
+    dRep('=== DIAGNOSE ' + new Date().toLocaleString('de-DE') + ' ===');
+    dRep('Nur lesende Abfragen.');
+    dStat('Adapter …'); dRep('\n[Adapter]');
+    for (const c of ['ATI', 'AT@1', 'ATRV', 'ATDP']) dRep(c + ' → ' + ((await q(c)).replace(/>/g, '').split(/[\r\n]+/).map(l => l.trim()).filter(Boolean).join(' | ') || '-'));
+    await fast('32');
+
+    // B: Standardwerte
+    dStat('Unterstützte Standardwerte …'); dRep('\n[Standard-PIDs, Modus 01]');
+    const sup = [];
+    for (let base = 0; base <= 0xC0 && !diagStop; base += 0x20) {
+      const cmd = '01' + hx(base), b = parseResponse(cmd, await q(cmd));
+      if (!b || b.length < 4) break;
+      for (let i = 0; i < 32; i++) if (b[i >> 3] & (0x80 >> (i & 7))) sup.push(hx(base + i + 1));
+      if (!(b[3] & 1)) break;
+    }
+    dRep('Vom Steuergerät gemeldet (' + sup.length + '): ' + sup.join(' '));
+    res.pids = sup.length;
+    const isSupportPid = p => parseInt(p, 16) % 0x20 === 0;
+    const got = [];
+    for (const pid of sup) {
+      if (diagStop) break; if (isSupportPid(pid)) continue;
+      dStat('PID ' + pid);
+      let b = parseResponse('01' + pid, await q('01' + pid));
+      if (!b) b = parseResponse('01' + pid, await q('01' + pid));
+      dRep(b ? pidLine(pid, b) : pid + ' ' + (PIDS[pid] ? PIDS[pid][0] : '') + ' → keine Antwort');
+      if (b && pid === '5C') res.oil = true;
+    }
+    dRep('\n[Nicht gemeldete, aber evtl. verfügbare PIDs]');
+    let extraFound = 0;
+    for (const pid of EXTRA) {
+      if (diagStop) break; if (sup.includes(pid)) continue;
+      dStat('Zusatz-PID ' + pid);
+      const b = parseResponse('01' + pid, await q('01' + pid));
+      if (b) { dRep('antwortet doch: ' + pidLine(pid, b)); extraFound++; if (pid === '5C') res.oil = true; }
+    }
+    if (!extraFound) dRep('keine');
+
+    // C: Modus 09
+    dStat('Fahrzeug-Infos …'); dRep('\n[Fahrzeug-Infos, Modus 09]');
+    const m9 = parseResponse('0900', await q('0900'));
+    dRep('Unterstützt: ' + (m9 ? 'ja [' + m9.map(hx).join(' ') + ']' : 'keine Antwort'));
+    for (const [id, name, asc] of [['02', 'Fahrgestellnummer', true], ['04', 'Kalibrier-ID', true], ['06', 'Prüfsumme CVN', false], ['0A', 'Steuergerätename', true]]) {
+      if (diagStop) break;
+      const h = flat(await q('09' + id, 8000)), i = h.indexOf('49' + id);
+      if (i < 0) { dRep(name + ': keine Antwort'); continue; }
+      let b = toBytes(h.slice(i + 4)); if (b.length && b[0] < 32) b = b.slice(1);
+      dRep(name + ': ' + (asc ? asciiOf(b) : b.map(hx).join(' ')));
+    }
+
+    // D: Fehlerspeicher
+    dStat('Fehlerspeicher …'); dRep('\n[Fehlerspeicher (nur lesen)]');
+    const st = parseResponse('0101', await q('0101'));
+    if (st) dRep('Motorkontrollleuchte: ' + (st[0] & 0x80 ? 'AN' : 'aus') + ', gemeldete Fehler: ' + (st[0] & 0x7F));
+    for (const [m, name] of [['03', 'Gespeichert'], ['07', 'Anstehend'], ['0A', 'Permanent']]) {
+      if (diagStop) break;
+      const pre = hx(parseInt(m, 16) + 0x40), h = flat(await q(m, 6000)), i = h.indexOf(pre);
+      if (i < 0) { dRep(name + ': keine Antwort'); continue; }
+      let b = toBytes(h.slice(i + 2)); if (b.length % 2 === 1) b = b.slice(1);
+      const codes = [];
+      for (let k = 0; k + 1 < b.length; k += 2) {
+        if (!b[k] && !b[k + 1]) continue;
+        codes.push('PCBU'[b[k] >> 6] + ((b[k] >> 4) & 3) + (b[k] & 15).toString(16).toUpperCase() + hx(b[k + 1]));
+      }
+      dRep(name + ': ' + (codes.join(' ') || 'keine'));
+    }
+
+    // E: Steuergeräte, die auf Broadcast antworten
+    dStat('Steuergeräte …'); dRep('\n[Antwortende Steuergeräte (Broadcast 0100)]');
+    await q('ATH1');
+    const bl = cleanLines(await q('0100', 6000)).filter(l => /^[0-9A-F]{3}[0-9A-F]{2}41/.test(l));
+    const ids = bl.map(l => l.slice(0, 3));
+    dRep(ids.length ? ids.map((x, k) => x + ' ' + bl[k].slice(3)).join('\n') : 'keine Zeile mit Kennung');
+
+    // F: UDS-Test auf Motor-/Getriebesteuergerät
+    dRep('\n[Herstellerspezifische Abfragen (UDS, Dienst 22)]');
+    const targets = new Set(['7E0', '7E1']);
+    ids.forEach(id => { const n = parseInt(id, 16) - 8; if (n >= 0x700) targets.add(n.toString(16).toUpperCase()); });
+    for (const t of targets) {
+      if (diagStop) break;
+      await q('ATSH' + t, 2000);
+      dRep('-- Steuergerät ' + t + ' --');
+      dRep('3E00 Tester-Present → ' + udsSummary(await q('3E00', 3000)));
+      for (const [did, name] of UDS_DIDS) {
+        if (diagStop) break;
+        dStat(t + ' 22' + did);
+        const s = udsSummary(await q('22' + did, 3000));
+        dRep('22' + did + ' ' + name + ' → ' + s);
+        if (t === '7E0') { if (/POSITIV/.test(s)) res.udsPos = true; else if (/NEGATIV/.test(s)) res.udsNeg = true; }
+      }
+    }
+    const cust = custom.filter(c => /^22/.test(c.cmd));
+    if (cust.length) {
+      dRep('-- Deine eigenen Abfragen --');
+      for (const c of cust) {
+        if (diagStop) break;
+        await q('ATSH' + (c.hdr || '7E0'), 2000);
+        const s = udsSummary(await q(c.cmd, 3000));
+        dRep(c.name + ' ' + (c.hdr || '7E0') + ' ' + c.cmd + ' → ' + s);
+        if (/POSITIV/.test(s)) res.udsPos = true; else if (/NEGATIV/.test(s)) res.udsNeg = true;
+      }
+    }
+
+    dRep('\n[Fazit]');
+    dRep('Standard-PIDs gemeldet: ' + res.pids);
+    dRep('Öltemperatur über Standard-PID 5C: ' + (res.oil ? 'JA' : 'nein'));
+    dRep('Motorsteuergerät 7E0 bei UDS: ' + (res.udsPos ? 'liefert Daten (herstellerspezifische Werte sind erreichbar)' :
+      res.udsNeg ? 'antwortet, verweigert aber die Abfragen (Sitzung, Sicherheitszugriff oder falsche Adresse)' :
+      'keine Antwort (vermutlich Gateway-Sperre oder andere Adresse, siehe Steuergeräte-Scan)'));
+    if (diagStop) dRep('(abgebrochen)');
+  } catch (e) { dRep('Fehler: ' + errText(e)); }
+  await diagEnd();
+}
+
+async function runScan() {
+  if (!(await diagBegin())) return;
+  try {
+    dRep('\n=== STEUERGERÄTE-SCAN ' + new Date().toLocaleString('de-DE') + ' ===');
+    dRep('Pro Adresse 0x700 bis 0x7F7 einmal 22 F190 (Fahrgestellnummer lesen). Nur lesend.');
+    await fast('19'); await q('ATH1');
+    const found = [];
+    for (let id = 0x700; id <= 0x7F7 && !diagStop; id++) {
+      const hex = id.toString(16).toUpperCase();
+      dStat('Scan ' + hex + ' · gefunden: ' + found.length + ' · ' + Math.round((id - 0x700) / 0xF8 * 100) + ' %');
+      await q('ATSH' + hex, 1500);
+      const s = udsSummary(await q('22F190', 1500));
+      if (s !== 'keine Antwort') { found.push(hex); dRep(hex + ' → ' + s); }
+    }
+    dRep(found.length ? 'Gefunden: ' + found.join(' ') : 'Kein Steuergerät hat geantwortet.');
+    if (diagStop) dRep('(abgebrochen)');
+  } catch (e) { dRep('Fehler: ' + errText(e)); }
+  await diagEnd();
+}
+$('btnDiag').onclick = runDiag;
+$('btnScan').onclick = runScan;
+$('btnDiagStop').onclick = () => { diagStop = true; dStat('Breche ab …'); };
+$('btnDiagCopy').onclick = async () => { const ok = await copyText($('diagOut').value); $('btnDiagCopy').textContent = ok ? 'Kopiert' : 'Nicht möglich – Text markieren'; if (!ok) { $('diagOut').removeAttribute('readonly'); $('diagOut').select(); } };
+$('btnDiagShare').onclick = async () => { if (!(await shareText($('diagOut').value, 'OBD Diagnose'))) alert('Teilen nicht verfügbar.'); };
+try { diagText = localStorage.getItem('diag') || ''; $('diagOut').value = diagText; } catch {}
 
 // ---------- Steuerung ----------
 function setStatus(s) { $('status').textContent = s; }
