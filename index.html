@@ -21,7 +21,18 @@
   .tile .v { font-size:44px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
   .tile .u { font-size:16px; color:var(--mut); font-weight:400; }
   .tile.na .v { color:#444; }
-  .tile.l1 { border-color:var(--l1); } .tile.l2 { border-color:var(--l2); }
+  .tile .z { font-size:12px; color:var(--mut); margin-top:2px; min-height:15px; }
+  .tile.z-cold { border-color:#3b82f6; background:#0e1d33; } .tile.z-cold .z { color:#7fb2ff; }
+  .tile.z-warm { border-color:#38bdf8; background:#0d252c; } .tile.z-warm .z { color:#7fd8f5; }
+  .tile.z-ok { border-color:#2ecc71; background:#0f2418; } .tile.z-ok .z { color:#6fe39a; }
+  .tile.l1 { border-color:var(--l1); background:#2e2a0c; } .tile.l1 .z { color:var(--l1); }
+  .tile.l2 { border-color:var(--l2); background:#33200c; } .tile.l2 .z { color:var(--l2); }
+  .tile.l3 .z { color:#ff8a80; font-weight:700; }
+  .zb { background:#0e1116; border-radius:10px; padding:8px; margin:8px 0; }
+  .zb b { font-size:14px; }
+  .zr { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:6px; }
+  .zr input { width:100%; background:#0b0d10; color:var(--tx); border:1px solid #333; border-radius:8px; padding:8px; font-size:14px; }
+  .legend span { display:inline-block; padding:2px 8px; border-radius:8px; margin:2px 4px 2px 0; font-size:12px; border:2px solid; }
   .tile.l3 { border-color:var(--l3); background:#3a1414; animation:blink 1s infinite; }
   @keyframes blink { 50% { background:#5a1a1a; } }
   #banner { display:none; position:fixed; inset:0; z-index:10; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:20px; font-size:34px; font-weight:700; }
@@ -38,7 +49,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v7</small></h1>
+  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v8</small></h1>
   <span id="status">Nicht verbunden</span>
 </header>
 
@@ -52,12 +63,13 @@
 
 <details>
   <summary>Schwellwerte &amp; Alarm</summary>
-  <p style="font-size:12px;color:var(--mut)">Drei Stufen je Sensor. Leer lassen = Stufe aus. Stufe 1 gelb, 2 orange, 3 rot.</p>
+  <p style="font-size:12px;color:var(--mut)">Richtwerte aus Fachquellen und Erfahrung, <b>keine Herstellerangaben</b>. Leer lassen = aus. "ab" gilt für zu hohe, "bis" für zu niedrige Werte.</p>
+  <div class="legend"><span style="border-color:#3b82f6">kalt</span><span style="border-color:#38bdf8">Warmlauf</span><span style="border-color:#2ecc71">normal</span><span style="border-color:#f1c40f">Stufe 1</span><span style="border-color:#e67e22">Stufe 2</span><span style="border-color:#e74c3c">Stufe 3</span></div>
   <div id="thresholds"></div>
   <label><input type="checkbox" id="optSound" checked> Warnton</label>
   <label><input type="checkbox" id="optSpeech" checked> Sprachansage</label>
   <label><input type="checkbox" id="optBanner" checked> Vollbild-Warnung bei Stufe 3</label>
-  <button id="btnTest">Alarm testen</button>
+  <button id="btnTest">Alarm testen</button> <button id="btnZoneReset">Standardwerte</button>
 </details>
 
 <details>
@@ -119,13 +131,26 @@ const BASE = [
   { id:'ambient', name:'Außen',             unit:'°C',    cmd:'0146', f:'A-40', every:6 },
   { id:'volt',    name:'Spannung',          unit:'V',     cmd:'0142', f:'(A*256+B)/1000', every:6, dec:1 },
 ];
-const DEFAULT_TH = { coolant:[100,105,110] };
+// Richtwerte (keine Herstellerangaben!). hi = Stufen 1-3 ab diesem Wert, lo = Stufen 1-3 bei oder unter diesem Wert,
+// cold = darunter "kalt", warm = darunter "Warmlauf", hyst = Hysterese, hold = Sekunden-Entprellung in ms
+const ZONES_DEFAULT = {
+  coolant: { cold:50, warm:80, hi:[105,110,115], hyst:2, okLab:'Betriebstemperatur', lab:['erhöht','hoch','kritisch'] },
+  map:     { hi:[250,270,290], hyst:5, lab:['hoch','Überdruck','kritisch'] },
+  egt1:    { hi:[750,820,880], hyst:15, lab:['erhöht','hoch','kritisch'] },
+  egt2:    { hi:[750,820,880], hyst:15, lab:['erhöht','hoch','kritisch'] },
+  cact1:   { hi:[75,90,105], hyst:3, lab:['erhöht','hoch','kritisch'] },
+  cact2:   { hi:[75,90,105], hyst:3, lab:['erhöht','hoch','kritisch'] },
+  intake:  { hi:[60,70,80], hyst:3, lab:['erhöht','hoch','kritisch'] },
+  ambient: { lo:[3,0,null], hyst:1, okLab:'', labLo:['Glättegefahr','Frost',''] },
+  volt:    { lo:[13.0,12.5,12.0], hi:[14.9,15.2,15.6], hyst:0.2, hold:15000, needRun:true, labLo:['niedrig','zu niedrig','kritisch'], lab:['zu hoch','zu hoch','kritisch'] }
+};
+const SPOKEN = { '°C':'Grad', 'V':'Volt', 'kPa':'Kilopascal', 'bar':'bar', '%':'Prozent' };
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
 };
 let custom = store.get('custom', []);
-let th = store.get('th', DEFAULT_TH);
+let zones = Object.assign(JSON.parse(JSON.stringify(ZONES_DEFAULT)), store.get('zones2', {}));
 let opts = store.get('opts', { sound:true, speech:true, banner:true });
 const sensors = () => [...BASE, ...custom.map((c,i) => ({ ...c, id:'c'+i }))];
 const state = {}; // id -> {value, level, fails, na}
@@ -141,18 +166,21 @@ function log(s) {
 // ---------- UI ----------
 function renderGrid() {
   $('grid').innerHTML = sensors().map(s =>
-    `<div class="tile na" id="t_${s.id}"><div class="n">${s.name}</div><div class="v">–<span class="u"> ${s.unit}</span></div></div>`).join('');
+    `<div class="tile na" id="t_${s.id}"><div class="n">${s.name}</div><div class="v">–<span class="u"> ${s.unit}</span></div><div class="z"></div></div>`).join('');
 }
 function renderThresholds() {
+  const F = [['cold','kalt unter'],['warm','normal ab'],['hi0','Stufe 1 ab'],['hi1','Stufe 2 ab'],['hi2','Stufe 3 ab'],['lo0','Stufe 1 bis'],['lo1','Stufe 2 bis'],['lo2','Stufe 3 bis']];
+  const val = (z, k) => k === 'cold' ? z.cold : k === 'warm' ? z.warm : k.startsWith('hi') ? (z.hi || [])[+k[2]] : (z.lo || [])[+k[2]];
   $('thresholds').innerHTML = sensors().map(s => {
-    const t = th[s.id] || [];
-    return `<div class="th"><span>${s.name}</span>` +
-      [0,1,2].map(i => `<input type="number" data-s="${s.id}" data-i="${i}" value="${t[i] ?? ''}" placeholder="Stufe ${i+1}">`).join('') + `</div>`;
+    const z = zones[s.id] || {};
+    return `<div class="zb"><b>${s.name}</b> <span style="color:var(--mut);font-size:12px">(${s.unit})</span><div class="zr">` +
+      F.map(([k, lab]) => `<input type="number" step="any" data-s="${s.id}" data-k="${k}" value="${val(z, k) ?? ''}" placeholder="${lab}" title="${lab}">`).join('') + `</div></div>`;
   }).join('');
-  document.querySelectorAll('.th input').forEach(el => el.onchange = () => {
-    const a = th[el.dataset.s] || [null,null,null];
-    a[+el.dataset.i] = el.value === '' ? null : +el.value;
-    th[el.dataset.s] = a; store.set('th', th);
+  document.querySelectorAll('.zr input').forEach(el => el.onchange = () => {
+    const id = el.dataset.s, k = el.dataset.k, z = zones[id] = zones[id] || {}, v = el.value === '' ? null : +el.value;
+    if (k === 'cold' || k === 'warm') z[k] = v;
+    else { const t = k.startsWith('hi') ? 'hi' : 'lo'; z[t] = z[t] || [null, null, null]; z[t][+k[2]] = v; }
+    store.set('zones2', zones);
   });
   ['Sound','Speech','Banner'].forEach(k => {
     const el = $('opt'+k); el.checked = opts[k.toLowerCase()];
@@ -202,30 +230,53 @@ function showBanner(txt, sub, level) {
   $('bannerText').textContent = txt; $('bannerSub').textContent = sub;
 }
 $('btnAck').onclick = () => { $('banner').style.display = 'none'; ackedUntil = Date.now() + 60000; };
-function alarm(s, v, level) {
-  const txt = `${s.name} ${Math.round(v)} ${s.unit}`;
-  recordAlarm(s, v, level); beep(level); speak(`${s.name} ${Math.round(v)} Grad. Stufe ${level}.`);
-  showBanner(txt, `Stufe ${level}`, level);
-  log('ALARM ' + txt + ' Stufe ' + level);
+function alarm(s, v, level, label) {
+  const dec = s.dec != null ? s.dec : 0, vt = v.toFixed(dec), lab = label || ('Stufe ' + level);
+  const txt = `${s.name} ${vt} ${s.unit}`;
+  recordAlarm(s, v, level); beep(level);
+  speak(`${s.name} ${vt.replace('.', ',')} ${SPOKEN[s.unit] || s.unit}. ${lab}.`);
+  showBanner(txt, lab + ' (Stufe ' + level + ')', level);
+  log('ALARM ' + txt + ' ' + lab + ' Stufe ' + level);
 }
-$('btnTest').onclick = () => { ackedUntil = 0; alarm({ name:'Test', unit:'°C' }, 111, 3); };
+$('btnTest').onclick = () => { ackedUntil = 0; alarm({ name:'Test', unit:'°C' }, 111, 3, 'kritisch'); };
 
+function zoneOf(s, v, st) {
+  const z = zones[s.id];
+  if (!z || (z.needRun && !((state.rpm && state.rpm.value) > 500))) return { lvl:0, key:'none', label:'' };
+  const h = z.hyst || 0;
+  let lh = 0, ll = 0;
+  (z.hi || []).forEach((x, i) => { if (x != null && v >= x) lh = i + 1; });
+  (z.lo || []).forEach((x, i) => { if (x != null && v <= x) ll = i + 1; });
+  let lvl = Math.max(lh, ll), side = lh >= ll ? 'hi' : 'lo';
+  if (lvl < st.level) {   // Hysterese gegen Flattern
+    const arr = st.side === 'hi' ? z.hi : z.lo, thr = arr && arr[st.level - 1];
+    if (thr != null && (st.side === 'hi' ? v > thr - h : v < thr + h)) { lvl = st.level; side = st.side; }
+  }
+  if (lvl > st.level && z.hold) {   // Entprellung: erst nach hold ms im Bereich melden
+    const now = Date.now();
+    if (!st.pend || st.pend.lvl !== lvl) st.pend = { lvl, since:now };
+    if (now - st.pend.since < z.hold) { lvl = st.level; side = st.side; }
+  } else if (lvl <= st.level) st.pend = null;
+  if (lvl > 0) {
+    const labs = (side === 'hi' ? z.lab : z.labLo) || ['erhöht', 'hoch', 'kritisch'];
+    return { lvl, side, key:'l' + lvl, label:labs[lvl - 1] || ('Stufe ' + lvl) };
+  }
+  if (z.cold != null && v < z.cold) return { lvl:0, key:'z-cold', label:'kalt' };
+  if (z.warm != null && v < z.warm) return { lvl:0, key:'z-warm', label:'Warmlauf' };
+  return { lvl:0, key:'z-ok', label: z.okLab != null ? z.okLab : 'normal' };
+}
 function evaluate(s, v) {
-  const st = state[s.id] = state[s.id] || { level:0 };
-  const t = (th[s.id] || []).map(x => x == null ? null : +x);
-  let lvl = 0;
-  t.forEach((x, i) => { if (x != null && v >= x) lvl = i + 1; });
-  // Hysterese: 2 Einheiten, damit Stufen nicht flattern
-  if (lvl < st.level) { const lo = t[st.level - 1]; if (lo != null && v > lo - 2) lvl = st.level; }
-  const now = Date.now();
-  if (lvl > st.level) { alarm(s, v, lvl); lastAlert[s.id] = now; }
-  else if (lvl === 3 && now - (lastAlert[s.id] || 0) > 10000) { alarm(s, v, lvl); lastAlert[s.id] = now; }
-  st.level = lvl; st.value = v; recordValue(s, v);
+  const st = state[s.id] = state[s.id] || { level:0, side:null };
+  const zn = zoneOf(s, v, st), lvl = zn.lvl, now = Date.now();
+  if (lvl > st.level) { alarm(s, v, lvl, zn.label); lastAlert[s.id] = now; }
+  else if (lvl === 3 && now - (lastAlert[s.id] || 0) > 10000) { alarm(s, v, lvl, zn.label); lastAlert[s.id] = now; }
+  st.level = lvl; st.side = zn.side || null; st.value = v; recordValue(s, v);
   const tile = $('t_' + s.id);
   if (tile) {
-    tile.className = 'tile' + (lvl ? ' l' + lvl : '');
+    tile.className = 'tile ' + (lvl ? 'l' + lvl : zn.key);
     const dec = s.dec != null ? s.dec : 0;
     tile.querySelector('.v').innerHTML = v.toFixed(dec) + `<span class="u"> ${s.unit}</span>`;
+    tile.querySelector('.z').textContent = zn.label;
   }
   if (lvl < 3 && sensors().every(x => (state[x.id]?.level || 0) < 3)) $('banner').style.display = 'none';
 }
