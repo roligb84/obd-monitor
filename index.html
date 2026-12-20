@@ -50,7 +50,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v9</small></h1>
+  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v10</small></h1>
   <span id="status">Nicht verbunden</span>
 </header>
 
@@ -118,13 +118,13 @@ const BASE = [
   { id:'coolant', name:'Kühlmittel',        unit:'°C',    cmd:'0105', f:'A-40', every:1 },
   { id:'rpm',     name:'Drehzahl',          unit:'1/min', cmd:'010C', f:'(A*256+B)/4', every:1 },
   { id:'speed',   name:'Tempo',             unit:'km/h',  cmd:'010D', f:'A', every:1 },
-  { id:'map',     name:'Ladedruck (abs.)',  unit:'kPa',   cmd:'010B', f:'A', every:1 },
+  { id:'map',     name:'Ladedruck abs. (max 255)',  unit:'kPa',   cmd:'010B', f:'A', every:1 },
   { id:'rail',    name:'Raildruck',         unit:'bar',   cmd:'0123', f:'(A*256+B)/10', every:2 },
   { id:'maf',     name:'Luftmasse',         unit:'g/s',   cmd:'0110', f:'(A*256+B)/100', every:2, dec:1 },
   { id:'load',    name:'Motorlast',         unit:'%',     cmd:'0104', f:'A*100/255', every:2 },
   { id:'egt1',    name:'Abgastemp. 1',      unit:'°C',    cmd:'0178', f:'(B*256+C)/10-40', every:3 },
   { id:'egt2',    name:'Abgastemp. 2',      unit:'°C',    cmd:'0178', f:'(D*256+E)/10-40', every:3 },
-  { id:'egr1',    name:'AGR-Temp. 1',       unit:'°C',    cmd:'016B', f:'B-40', every:3 },
+  { id:'egr1',    name:'AGR-Temp. 1 (max 215)',       unit:'°C',    cmd:'016B', f:'B-40', every:3 },
   { id:'egr2',    name:'AGR-Temp. 2',       unit:'°C',    cmd:'016B', f:'C-40', every:3 },
   { id:'cact1',   name:'Ladeluft 1 vor LLK',        unit:'°C',    cmd:'0177', f:'B-40', every:3 },
   { id:'cact2',   name:'Ladeluft 2 nach LLK',        unit:'°C',    cmd:'0177', f:'C-40', every:3 },
@@ -137,11 +137,10 @@ const BASE = [
 // cold = darunter "kalt", warm = darunter "Warmlauf", hyst = Hysterese, hold = Sekunden-Entprellung in ms
 const ZONES_DEFAULT = {
   coolant: { cold:50, warm:80, hi:[105,110,115], hyst:2, okLab:'Betriebstemperatur', lab:['erhöht','hoch','kritisch'] },
-  map:     { hi:[290,320,350], hyst:5, lab:['hoch','Überdruck','kritisch'] },
   egt1:    { hi:[750,820,880], hyst:15, lab:['erhöht','hoch','kritisch'] },
   egt2:    { hi:[750,820,880], hyst:15, lab:['erhöht','hoch','kritisch'] },
-  cact1:   { hi:[175,195,215], hyst:5, lab:['erhöht','hoch','kritisch'] },   // vermutlich vor dem Ladeluftkühler
-  cact2:   { hi:[75,90,105], hyst:3, lab:['erhöht','hoch','kritisch'] },
+  cact1:   { hi:[140,160,180], hyst:5, lab:['erhöht','hoch','kritisch'] },   // vor dem Ladeluftkühler; gemessen max. 106 °C bei 10 °C Außentemperatur
+  cact2:   { hi:[80,95,110], hyst:3, lab:['erhöht','hoch','kritisch'] },   // nach dem Ladeluftkühler; gemessen max. 38 °C bei 10 °C Außentemperatur
   intake:  { hi:[60,70,80], hyst:3, lab:['erhöht','hoch','kritisch'] },
   ambient: { lo:[3,0,null], hyst:1, okLab:'', labLo:['Glättegefahr','Frost',''] },
   volt:    { lo:[13.0,12.5,12.0], hi:[14.9,15.2,15.6], hyst:0.2, hold:15000, needRun:true, labLo:['niedrig','zu niedrig','kritisch'], lab:['zu hoch','zu hoch','kritisch'] }
@@ -152,7 +151,7 @@ const store = {
   set(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
 };
 let custom = store.get('custom', []);
-let zones = Object.assign(JSON.parse(JSON.stringify(ZONES_DEFAULT)), store.get('zones3', {}));
+let zones = Object.assign(JSON.parse(JSON.stringify(ZONES_DEFAULT)), store.get('zones4', {}));
 let opts = store.get('opts', { sound:true, speech:true, banner:true });
 const sensors = () => [...BASE, ...custom.map((c,i) => ({ ...c, id:'c'+i }))];
 const state = {}; // id -> {value, level, fails, na}
@@ -188,7 +187,7 @@ function renderThresholds() {
     const id = el.dataset.s, k = el.dataset.k, z = zones[id] = zones[id] || {}, v = el.value === '' ? null : +el.value;
     if (k === 'cold' || k === 'warm') z[k] = v;
     else { const t = k.startsWith('hi') ? 'hi' : 'lo'; z[t] = z[t] || [null, null, null]; z[t][+k[2]] = v; }
-    store.set('zones3', zones);
+    store.set('zones4', zones);
   });
   ['Sound','Speech','Banner'].forEach(k => {
     const el = $('opt'+k); el.checked = opts[k.toLowerCase()];
