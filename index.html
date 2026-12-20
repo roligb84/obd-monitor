@@ -28,6 +28,7 @@
   .tile.l1 { border-color:var(--l1); background:#2e2a0c; } .tile.l1 .z { color:var(--l1); }
   .tile.l2 { border-color:var(--l2); background:#33200c; } .tile.l2 .z { color:var(--l2); }
   .tile.l3 .z { color:#ff8a80; font-weight:700; }
+  .sep { grid-column:1/-1; font-size:12px; color:var(--mut); margin-top:6px; }
   .zb { background:#0e1116; border-radius:10px; padding:8px; margin:8px 0; }
   .zb b { font-size:14px; }
   .zr { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:6px; }
@@ -49,7 +50,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v8</small></h1>
+  <h1>OBD Monitor <small style="font-size:11px;color:var(--mut)">v9</small></h1>
   <span id="status">Nicht verbunden</span>
 </header>
 
@@ -59,6 +60,7 @@
   <button id="btnStop" class="danger" style="display:none">Trennen</button>
 </div>
 
+<div id="rec" style="font-size:13px;margin:0 0 8px"></div>
 <div id="grid"></div>
 
 <details>
@@ -98,7 +100,7 @@
   <summary>Fahrten (gespeichert)</summary>
   <div id="tripList"></div>
   <div id="tripDetail"></div>
-  <p style="font-size:12px;color:var(--mut)">Die Daten liegen lokal in diesem Browser. Als Sicherung regelmäßig CSV exportieren.</p>
+  <p id="tripInfo" style="font-size:12px;color:var(--mut)"></p>
 </details>
 
 <details>
@@ -124,8 +126,8 @@ const BASE = [
   { id:'egt2',    name:'Abgastemp. 2',      unit:'°C',    cmd:'0178', f:'(D*256+E)/10-40', every:3 },
   { id:'egr1',    name:'AGR-Temp. 1',       unit:'°C',    cmd:'016B', f:'B-40', every:3 },
   { id:'egr2',    name:'AGR-Temp. 2',       unit:'°C',    cmd:'016B', f:'C-40', every:3 },
-  { id:'cact1',   name:'Ladeluft 1',        unit:'°C',    cmd:'0177', f:'B-40', every:3 },
-  { id:'cact2',   name:'Ladeluft 2',        unit:'°C',    cmd:'0177', f:'C-40', every:3 },
+  { id:'cact1',   name:'Ladeluft 1 vor LLK',        unit:'°C',    cmd:'0177', f:'B-40', every:3 },
+  { id:'cact2',   name:'Ladeluft 2 nach LLK',        unit:'°C',    cmd:'0177', f:'C-40', every:3 },
   { id:'cool2',   name:'Kühlmittel 2',      unit:'°C',    cmd:'0167', f:'C-40', every:3 },
   { id:'intake',  name:'Ansaugluft',        unit:'°C',    cmd:'010F', f:'A-40', every:3 },
   { id:'ambient', name:'Außen',             unit:'°C',    cmd:'0146', f:'A-40', every:6 },
@@ -135,10 +137,10 @@ const BASE = [
 // cold = darunter "kalt", warm = darunter "Warmlauf", hyst = Hysterese, hold = Sekunden-Entprellung in ms
 const ZONES_DEFAULT = {
   coolant: { cold:50, warm:80, hi:[105,110,115], hyst:2, okLab:'Betriebstemperatur', lab:['erhöht','hoch','kritisch'] },
-  map:     { hi:[250,270,290], hyst:5, lab:['hoch','Überdruck','kritisch'] },
+  map:     { hi:[290,320,350], hyst:5, lab:['hoch','Überdruck','kritisch'] },
   egt1:    { hi:[750,820,880], hyst:15, lab:['erhöht','hoch','kritisch'] },
   egt2:    { hi:[750,820,880], hyst:15, lab:['erhöht','hoch','kritisch'] },
-  cact1:   { hi:[75,90,105], hyst:3, lab:['erhöht','hoch','kritisch'] },
+  cact1:   { hi:[175,195,215], hyst:5, lab:['erhöht','hoch','kritisch'] },   // vermutlich vor dem Ladeluftkühler
   cact2:   { hi:[75,90,105], hyst:3, lab:['erhöht','hoch','kritisch'] },
   intake:  { hi:[60,70,80], hyst:3, lab:['erhöht','hoch','kritisch'] },
   ambient: { lo:[3,0,null], hyst:1, okLab:'', labLo:['Glättegefahr','Frost',''] },
@@ -150,10 +152,12 @@ const store = {
   set(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
 };
 let custom = store.get('custom', []);
-let zones = Object.assign(JSON.parse(JSON.stringify(ZONES_DEFAULT)), store.get('zones2', {}));
+let zones = Object.assign(JSON.parse(JSON.stringify(ZONES_DEFAULT)), store.get('zones3', {}));
 let opts = store.get('opts', { sound:true, speech:true, banner:true });
 const sensors = () => [...BASE, ...custom.map((c,i) => ({ ...c, id:'c'+i }))];
 const state = {}; // id -> {value, level, fails, na}
+const hasZone = s => { const z = zones[s.id]; return !!z && (z.cold != null || z.warm != null || (z.hi || []).some(x => x != null) || (z.lo || []).some(x => x != null)); };
+const orderedSensors = () => { const a = sensors(); return [...a.filter(hasZone), ...a.filter(s => !hasZone(s))]; };
 
 const $ = id => document.getElementById(id);
 function log(s) {
@@ -165,13 +169,17 @@ function log(s) {
 
 // ---------- UI ----------
 function renderGrid() {
-  $('grid').innerHTML = sensors().map(s =>
-    `<div class="tile na" id="t_${s.id}"><div class="n">${s.name}</div><div class="v">–<span class="u"> ${s.unit}</span></div><div class="z"></div></div>`).join('');
+  let html = '', sep = false;
+  orderedSensors().forEach(s => {
+    if (!sep && !hasZone(s)) { sep = true; html += '<div class="sep">Ohne Grenzwerte (nur Anzeige)</div>'; }
+    html += `<div class="tile na" id="t_${s.id}"><div class="n">${s.name}</div><div class="v">–<span class="u"> ${s.unit}</span></div><div class="z"></div></div>`;
+  });
+  $('grid').innerHTML = html;
 }
 function renderThresholds() {
   const F = [['cold','kalt unter'],['warm','normal ab'],['hi0','Stufe 1 ab'],['hi1','Stufe 2 ab'],['hi2','Stufe 3 ab'],['lo0','Stufe 1 bis'],['lo1','Stufe 2 bis'],['lo2','Stufe 3 bis']];
   const val = (z, k) => k === 'cold' ? z.cold : k === 'warm' ? z.warm : k.startsWith('hi') ? (z.hi || [])[+k[2]] : (z.lo || [])[+k[2]];
-  $('thresholds').innerHTML = sensors().map(s => {
+  $('thresholds').innerHTML = orderedSensors().map(s => {
     const z = zones[s.id] || {};
     return `<div class="zb"><b>${s.name}</b> <span style="color:var(--mut);font-size:12px">(${s.unit})</span><div class="zr">` +
       F.map(([k, lab]) => `<input type="number" step="any" data-s="${s.id}" data-k="${k}" value="${val(z, k) ?? ''}" placeholder="${lab}" title="${lab}">`).join('') + `</div></div>`;
@@ -180,7 +188,7 @@ function renderThresholds() {
     const id = el.dataset.s, k = el.dataset.k, z = zones[id] = zones[id] || {}, v = el.value === '' ? null : +el.value;
     if (k === 'cold' || k === 'warm') z[k] = v;
     else { const t = k.startsWith('hi') ? 'hi' : 'lo'; z[t] = z[t] || [null, null, null]; z[t][+k[2]] = v; }
-    store.set('zones2', zones);
+    store.set('zones3', zones);
   });
   ['Sound','Speech','Banner'].forEach(k => {
     const el = $('opt'+k); el.checked = opts[k.toLowerCase()];
@@ -382,7 +390,7 @@ async function initElm() {
 }
 
 async function startPolling() {
-  running = true; demo = false; ui(true); await keepAwake(); startTrip();
+  running = true; demo = false; ui(true); startTrip(); keepAwake();
   const fails = {}, lastTry = {}, shown = {};
   let round = 0;
   while (running) {
@@ -434,30 +442,43 @@ function startDemo() {
   }, 1000);
 }
 
-// ---------- Fahrten-Historie (IndexedDB) ----------
-let db = null, trip = null, sampleTimer = null, saveTimer = null;
-function openDb() {
-  return new Promise((res, rej) => {
-    const rq = indexedDB.open('obd-monitor', 1);
-    rq.onupgradeneeded = () => rq.result.createObjectStore('trips', { keyPath:'id' });
-    rq.onsuccess = () => { db = rq.result; res(); };
-    rq.onerror = () => rej(rq.error);
-  });
-}
-const tx = mode => db.transaction('trips', mode).objectStore('trips');
-const dbAll = () => new Promise(r => { const q = tx('readonly').getAll(); q.onsuccess = () => r(q.result); });
-const dbPut = t => new Promise(r => { const q = tx('readwrite').put(t); q.onsuccess = () => r(); });
-const dbDel = id => new Promise(r => { const q = tx('readwrite').delete(id); q.onsuccess = () => r(); });
+// ---------- Fahrten-Historie (localStorage; IndexedDB verliert unter iOS im Hintergrund die Verbindung) ----------
+let trip = null, sampleTimer = null, saveTimer = null, tripListed = false, saveInfo = { ok:null, t:0, err:'' };
+const TS = {
+  idx() { return store.get('trips2_idx', []); },
+  get(id) { return store.get('trip2_' + id, null); },
+  put(t) {
+    localStorage.setItem('trip2_' + t.id, JSON.stringify(t));
+    const idx = this.idx();
+    if (!idx.includes(t.id)) { idx.push(t.id); localStorage.setItem('trips2_idx', JSON.stringify(idx)); }
+  },
+  del(id) { localStorage.removeItem('trip2_' + id); localStorage.setItem('trips2_idx', JSON.stringify(this.idx().filter(x => x !== id))); },
+  all() { return this.idx().map(id => this.get(id)).filter(Boolean); },
+  bytes() { let n = 0; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('trip2_')) n += k.length + localStorage.getItem(k).length; } return n; }
+};
+const dbAll = async () => TS.all();
+const dbDel = async id => TS.del(id);
 
+function showRec() {
+  const el = $('rec'); if (!el) return;
+  if (!trip) { el.textContent = ''; return; }
+  if (saveInfo.ok === false) { el.style.color = '#ff8a80'; el.textContent = '⚠ Aufzeichnung: Speichern fehlgeschlagen (' + saveInfo.err + ')'; return; }
+  el.style.color = '#6fe39a';
+  el.textContent = '● Aufzeichnung läuft · ' + trip.samples.length + ' Messpunkte' + (saveInfo.t ? ' · gespeichert ' + new Date(saveInfo.t).toLocaleTimeString('de-DE') : '');
+}
 function startTrip() {
+  if (trip) return;   // bei Wiederverbinden dieselbe Fahrt weiterführen
+  tripListed = false; saveInfo = { ok:null, t:0, err:'' };
   trip = { id:Date.now(), start:Date.now(), end:Date.now(), demo, names:{}, units:{}, min:{}, max:{}, sum:{}, n:{}, alarms:[], samples:[] };
   sensors().forEach(s => { trip.names[s.id] = s.name; trip.units[s.id] = s.unit; });
   sampleTimer = setInterval(() => {
     const snap = {}; let any = false;
     sensors().forEach(s => { const v = state[s.id]?.value; if (v != null) { snap[s.id] = +v.toFixed(1); any = true; } });
     if (any) trip.samples.push([Math.round((Date.now() - trip.start) / 1000), snap]);
-  }, 2000);
+    showRec();
+  }, 5000);
   saveTimer = setInterval(saveTrip, 10000);
+  showRec();
 }
 function recordValue(s, v) {
   if (!trip) return;
@@ -469,10 +490,18 @@ function recordValue(s, v) {
 function recordAlarm(s, v, level) {
   if (trip) trip.alarms.push({ t:Math.round((Date.now() - trip.start) / 1000), id:s.id, name:s.name, v:Math.round(v), level });
 }
-async function saveTrip() { if (trip && trip.samples.length) { trip.end = Date.now(); await dbPut(trip); } }
-async function endTrip() {
+function saveTrip() {
+  if (!trip || !trip.samples.length) return;
+  trip.end = Date.now();
+  try {
+    TS.put(trip); saveInfo = { ok:true, t:Date.now(), err:'' };
+    if (!tripListed) { tripListed = true; renderTrips(); }
+  } catch (e) { saveInfo = { ok:false, t:saveInfo.t, err:errText(e) }; log('Speichern fehlgeschlagen: ' + errText(e)); }
+  showRec();
+}
+function endTrip() {
   clearInterval(sampleTimer); clearInterval(saveTimer);
-  if (trip) { await saveTrip(); trip = null; renderTrips(); }
+  saveTrip(); trip = null; showRec(); renderTrips();
 }
 window.addEventListener('pagehide', saveTrip);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveTrip(); });
@@ -487,6 +516,7 @@ async function renderTrips() {
     return `<div class="th" style="grid-template-columns:1fr auto auto"><span data-open="${t.id}" style="cursor:pointer">${t.demo ? '🧪 ' : ''}${d} · ${fmtDur((t.end - t.start)/1000)}${cm}${om}${t.alarms.length ? ' · ⚠ ' + t.alarms.length : ''}</span>
       <button data-txt="${t.id}">Text</button><button data-csv="${t.id}">CSV</button><button data-rm="${t.id}">✕</button></div>`;
   }).join('') : '<p style="color:var(--mut);font-size:13px">Noch keine Fahrten.</p>';
+  if ($('tripInfo')) $('tripInfo').textContent = 'Gespeichert in diesem Browser: ' + all.length + ' Fahrten, ca. ' + Math.round(TS.bytes() / 1024) + ' KB (Grenze etwa 5000 KB). Als Sicherung regelmäßig "Text" oder "CSV" teilen.';
   document.querySelectorAll('[data-open]').forEach(e => e.onclick = () => showTrip(all.find(t => t.id == e.dataset.open)));
   document.querySelectorAll('[data-txt]').forEach(e => e.onclick = () => showText(all.find(t => t.id == e.dataset.txt)));
   document.querySelectorAll('[data-csv]').forEach(e => e.onclick = () => exportCsv(all.find(t => t.id == e.dataset.csv)));
@@ -549,7 +579,23 @@ async function showText(t) {
   $('btnShareTxt').onclick = async () => { if (!(await shareText(txt, 'OBD Fahrt'))) alert('Teilen nicht verfügbar.'); };
 }
 if (navigator.storage?.persist) navigator.storage.persist();
-openDb().then(renderTrips).catch(e => log('DB: ' + e));
+renderTrips();
+(function migrateLegacy() {   // alte Fahrten aus IndexedDB (v1–v8) übernehmen, falls lesbar
+  try {
+    const rq = indexedDB.open('obd-monitor', 1);
+    rq.onupgradeneeded = () => { try { rq.transaction.abort(); } catch {} };
+    rq.onerror = () => {};
+    rq.onsuccess = () => {
+      try {
+        const d = rq.result;
+        if (!d.objectStoreNames.contains('trips')) { d.close(); return; }
+        const g = d.transaction('trips', 'readonly').objectStore('trips').getAll();
+        g.onsuccess = () => { g.result.forEach(t => { try { if (!TS.idx().includes(t.id)) TS.put(t); } catch {} }); d.close(); renderTrips(); };
+        g.onerror = () => d.close();
+      } catch {}
+    };
+  } catch {}
+})();
 
 // ---------- Diagnose ----------
 const sleep = ms => new Promise(r => setTimeout(r, ms));
